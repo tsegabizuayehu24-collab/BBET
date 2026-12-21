@@ -1,0 +1,98 @@
+SPORT BETTING, LIVE ODDS, AND CASH OUT
+======================================
+
+This guide covers the Sport Bet and Sport Prediction pages, their shared
+server-side booking APIs, live odds, and Cash Out controls.
+
+MATCH SETUP AND LIVE BETTING
+----------------------------
+Matches are managed from Root Portal > Sport Own Match. In a match's market
+editor, the "Live Betting" checkbox controls whether betting may remain open
+after kickoff. It defaults to off. A match with this option off stops accepting
+bets when it is live or kickoff has passed.
+
+For enabled matches, the persistent Node.js server runs a live synchronization
+loop every 10 seconds. It looks up in-progress event data from ESPN and updates
+the match score, minute, red-card counts, status, and applicable odds. ESPN
+scoreboard responses are cached in process memory for 8 seconds. When a score
+changes, the market is suspended for 3 seconds before the server resumes it.
+
+Live odds are calculated by `api-modules/live-sport-odds.js`. The current
+implementation recalculates winner/1X2 selections using the pre-match prices,
+ratings, score, elapsed minute, red cards, configured margin, and min/max
+bounds. Other market prices are left unchanged by this helper. The defaults
+and optional server environment overrides are:
+
+- `SPORT_LIVE_ODDS_MARGIN_PERCENT` (default 5)
+- `SPORT_LIVE_ODDS_MIN` (default 1.01)
+- `SPORT_LIVE_ODDS_MAX` (default 100)
+
+The Sport Bet and Sport Prediction pages show a short directional odds-change
+indicator. Both refresh match data while open; Sport Prediction also refreshes
+on Socket.IO match and odds events.
+
+The live worker uses an in-memory timer and cache. Use the persistent Node.js
+server for live synchronization; a serverless deployment does not keep this
+worker running continuously.
+
+BOOKING AND PRICE VALIDATION
+----------------------------
+Both online bets and paper Bet IDs use the shared `sport_matches` and
+`sport_odds` records. The server checks that each match and selection is
+published and available, rejects suspended or finished matches, and refuses
+live bets unless that match has live betting enabled. Submitted expected odds
+must be present and match the current server quote; changed prices return a
+conflict response so the player can review and accept the current price.
+
+The booking transaction locks the selected match and odds rows while checking
+availability and prices. Wallet charging and slip persistence are handled in
+the transaction so the client cannot bypass the server-side quote.
+
+CASH OUT CONTROLS
+-----------------
+Global Cash Out settings are in Root Portal > Sport Own Match > Odds & Risk:
+
+- Enable Cash Out
+- Margin / haircut percentage
+- No-goal cap as a percentage of stake
+- Lock rule: require a live selection, wait until kickoff, or no timing lock
+- Explicit no-goal profit override
+
+The match market editor provides optional per-match Cash Out enable/disable,
+margin, and no-goal-cap overrides. "Inherit global" leaves the global value in
+force. Unspecified per-match overrides preserve existing values when a partial
+match update is submitted.
+
+Cash Out quotes are generated on the server from the current prices for open
+selections and the slip's remaining potential payout. The configured margin
+is applied to fair value. If no goals have been scored, the quote is capped by
+the configured percentage of stake unless the no-goal profit override is
+enabled. Finished, lost, or otherwise unavailable selections cannot be cashed
+out.
+
+Players can request a quote and confirm Cash Out from the bet history in Sport
+Bet or Sport Prediction. The server recalculates the quote during confirmation,
+checks the submitted amount, and performs the wallet credit, slip update,
+cash-out record, and transaction record together. Request IDs make retries
+idempotent and prevent duplicate credits.
+
+RELEVANT IMPLEMENTATION FILES
+-----------------------------
+- `server.js`: live sync loop, fixture/booking APIs, global settings APIs,
+  match overrides, quote and settlement endpoints.
+- `api-modules/live-sport-odds.js`: server-side live odds calculation.
+- `api-modules/sport-cashout-engine.js`: setting normalization, match override
+  application, and quote calculation.
+- `sportbet/`: Sport Bet user interface and bet history Cash Out actions.
+- `sport-prediction/`: Sport Prediction interface and live match integration.
+- `root/portal/dashboard/`: Root Sport Own Match controls.
+
+FOCUSED TESTS
+-------------
+From the project root, run:
+
+    node --test test\sport-live-odds.test.js test\sport-cashout-engine.test.js test\sport-booking-postgres.test.js
+
+These tests cover live odds calculation, Cash Out quote/settings behavior, and
+the sports booking transaction interface. They do not replace end-to-end
+validation against a running server, database, and configured ESPN data source.
